@@ -21,24 +21,7 @@ extern "C" {
 #define BOOTUTIL_CRYPTO_SHA256_BLOCK_SIZE  (64)
 #define BOOTUTIL_CRYPTO_SHA256_DIGEST_SIZE (32)
 
-#if defined(MCUBOOT_SHA256_BACKEND_STM32_HASH)
-
-typedef struct {
-    uint32_t tail_word;
-    uint32_t tail_len;
-    uint8_t accumulated;
-    uint8_t initialized;
-} bootutil_sha_context;
-
-int bootutil_sha_init(bootutil_sha_context *ctx);
-int bootutil_sha_drop(bootutil_sha_context *ctx);
-int bootutil_sha_update(bootutil_sha_context *ctx,
-                        const void *data,
-                        uint32_t data_len);
-int bootutil_sha_finish(bootutil_sha_context *ctx,
-                        uint8_t *output);
-
-#elif defined(MCUBOOT_USE_TINYCRYPT)
+#if defined(MCUBOOT_USE_TINYCRYPT)
 
 #include <tinycrypt/constants.h>
 #include <tinycrypt/sha256.h>

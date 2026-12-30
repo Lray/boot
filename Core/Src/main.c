@@ -18,9 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "hash.h"
 #include "iwdg.h"
-#include "pka.h"
 #include "rng.h"
 #include "usart.h"
 #include "gpio.h"
@@ -173,9 +171,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   MX_IWDG_Init();
-  MX_HASH_Init();
   MX_RNG_Init();
-  MX_PKA_Init();
   /* USER CODE BEGIN 2 */
   if (*(volatile const uint16_t *)FLASHSIZE_BASE != CY_FLASH_SIZE / 1024U ||
       (FLASH->OPTR & FLASH_OPTR_SWAP_BANK) != 0U) {

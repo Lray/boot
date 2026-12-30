@@ -62,10 +62,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Boot/bootutil/src/boot_area.c
     Boot/bootutil/src/bootuitl_loader.c
     Boot/bootutil/src/bootutil_img_hash.c
-    Boot/bootutil/src/bootutil_sha_stm32u5_hash.c
     Boot/bootutil/src/bootutil_ecdsa_asn1.c
     Boot/bootutil/src/bootutil_ecdsa_tinycrypt.c
-    Boot/bootutil/src/bootutil_ecdsa_stm32u5_pka.c
     Boot/bootutil/src/tlv.c
     Boot/bootutil/src/bootutil_find_key.c
     Boot/bootutil/src/image_ecdsa.c
