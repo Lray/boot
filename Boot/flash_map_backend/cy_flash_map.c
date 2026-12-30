@@ -1,4 +1,3 @@
-#include <assert.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -6,7 +5,6 @@
 #include "stm32u5xx_hal_flash_ex.h"
 #include "iwdg.h"
 
-#include "bootutil/bootutil_log.h"
 #include "flash_map_backend.h"
 #include "sysflash.h"
 
@@ -23,66 +21,27 @@ static bool flash_program_unit_is_erased(const uint8_t *src)
     return true;
 }
 
-static struct flash_area bootloader =
-{
+static struct flash_area bootloader = {
     .fa_id = FLASH_AREA_BOOTLOADER,
     .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
     .fa_off = CY_BOOTLOADER_START_ADDRESS,
     .fa_size = CY_BOOT_BOOTLOADER_SIZE
 };
-
-static struct flash_area primary_1 =
-{
+static struct flash_area primary_1 = {
     .fa_id = FLASH_AREA_IMAGE_0,
     .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
-    .fa_off = CY_FLASH_BASE + CY_BOOT_BOOTLOADER_SIZE,
+    .fa_off = CY_FLASH_BASE + CY_BOOT_PRIMARY_1_OFFSET,
     .fa_size = CY_BOOT_PRIMARY_1_SIZE
 };
-static struct flash_area secondary_1 =
-{
+static struct flash_area secondary_1 = {
     .fa_id = FLASH_AREA_IMAGE_1,
     .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
-    .fa_off = CY_FLASH_BASE +
-              CY_BOOT_BOOTLOADER_SIZE +
-              CY_BOOT_PRIMARY_1_SIZE,
+    .fa_off = CY_FLASH_BASE + CY_BOOT_SECONDARY_1_OFFSET,
     .fa_size = CY_BOOT_SECONDARY_1_SIZE
 };
-
-static struct flash_area boot_security_state_0 =
-{
-    .fa_id = FLASH_AREA_BOOT_SECURITY_STATE_0,
-    .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
-    .fa_off = CY_FLASH_BASE + CY_BOOT_SECURITY_STATE_0_OFFSET,
-    .fa_size = CY_BOOT_SECURITY_STATE_SIZE
+static struct flash_area *const boot_area_descs[] = {
+    &bootloader, &primary_1, &secondary_1, NULL
 };
-
-static struct flash_area boot_security_state_1 =
-{
-    .fa_id = FLASH_AREA_BOOT_SECURITY_STATE_1,
-    .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
-    .fa_off = CY_FLASH_BASE + CY_BOOT_SECURITY_STATE_1_OFFSET,
-    .fa_size = CY_BOOT_SECURITY_STATE_SIZE
-};
-static struct flash_area boot_user =
-{
-    .fa_id = FLASH_AREA_BOOT_USER,
-    .fa_device_id = FLASH_DEVICE_INTERNAL_FLASH,
-    .fa_off = CY_FLASH_BASE + CY_BOOT_USER_AREA_OFFSET,
-    .fa_size = CY_BOOT_USER_AREA_SIZE
-};
-
-
-struct flash_area *boot_area_descs[] =
-{
-    &bootloader,
-    &primary_1,
-    &secondary_1,
-    &boot_security_state_0,
-    &boot_security_state_1,
-    &boot_user,
-    NULL
-};
-
 
 /* Opens the area for use. id is one of the `fa_id`s */
 int flash_area_open(uint8_t id, const struct flash_area **fa)
@@ -161,10 +120,9 @@ int flash_area_erase(const struct flash_area *fa, uint32_t off, uint32_t len)
     }
 
     erase.TypeErase = FLASH_TYPEERASE_PAGES;
-    /* Current bootloader layout lives in the lower 2 MB flash window / Bank 1.
-     * Revisit this if slot addresses move across bank boundaries. */
-    erase.Banks = FLASH_BANK_1;
-    erase.Page = (erase_start_addr - FLASH_BASE) / FLASH_PAGE_SIZE;
+    /* Page numbers start at zero in each bank. */
+    erase.Banks = (erase_start_addr < CY_FLASH_BASE + CY_FLASH_SIZE / 2U) ? FLASH_BANK_1 : FLASH_BANK_2;
+    erase.Page = ((erase_start_addr - CY_FLASH_BASE) % (CY_FLASH_SIZE / 2U)) / FLASH_PAGE_SIZE;
     erase.NbPages = (erase_end_addr - erase_start_addr) / FLASH_PAGE_SIZE;
 
     HAL_FLASH_Unlock();

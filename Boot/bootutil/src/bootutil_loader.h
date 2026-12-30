@@ -101,7 +101,7 @@ int boot_read_image_headers(struct boot_loader_state *state, bool require_all,
                             struct boot_status *bs);
 
 /**
- * Validate image hash/signature and optionally the security counter in a slot.
+ * Validate image hash/signature in a slot.
  *
  * @note This function uses bootutil_img_validate() to perform the actual validation.
  *
@@ -127,11 +127,6 @@ int boot_check_image(struct boot_loader_state *state, struct boot_status *bs, in
  * @retval 1  If ver1 is greater than ver2.
  */
 int boot_compare_version(const struct image_version *ver1, const struct image_version *ver2);
-
-#ifdef MCUBOOT_HW_ROLLBACK_PROT
-int boot_update_security_counter(struct boot_loader_state *state, int slot, int hdr_slot_idx);
-#endif /* MCUBOOT_HW_ROLLBACK_PROT */
-
 
 /**
  * Saves boot status and shared data for current image.

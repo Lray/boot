@@ -230,6 +230,7 @@ int32_t Ymodem_Receive(uint8_t *buf, uint8_t target_slot)
     return -4;
   }
 
+  if (target_slot != BOOT_SLOT_PRIMARY && target_slot != BOOT_SLOT_SECONDARY) return -1;
   fa_id = flash_area_id_from_multi_image_slot(0, target_slot);
   if (fa_id < 0 || flash_area_open((uint8_t)fa_id, &fa) != 0)
   {

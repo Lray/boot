@@ -22,6 +22,7 @@
 #include "stm32u5xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "eeprom_emul.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -57,7 +58,8 @@
 /* External variables --------------------------------------------------------*/
 
 /* USER CODE BEGIN EV */
-
+extern __IO uint32_t AddressRead;
+extern __IO uint8_t CleanupPhase;
 /* USER CODE END EV */
 
 /******************************************************************************/
@@ -69,7 +71,27 @@
 void NMI_Handler(void)
 {
   /* USER CODE BEGIN NonMaskableInt_IRQn 0 */
+  const uint32_t eccr = FLASH->ECCR;
+  if (CleanupPhase == 1U &&
+      (eccr & (FLASH_ECCR_ECCD | FLASH_ECCR_SYSF_ECC)) == FLASH_ECCR_ECCD)
+  {
+    /* On the unswapped U5A9, BK_ECC is bit 21 of the flash byte offset. */
+    const uint32_t fault = CY_FLASH_BASE + (eccr & (FLASH_ECCR_BK_ECC | FLASH_ECCR_ADDR_ECC));
+    const uint32_t line = AddressRead & ~(EE_ELEMENT_SIZE - 1U);
+    if (line >= START_PAGE_ADDRESS && line <= END_EEPROM_ADDRESS &&
+        line == (fault & ~(EE_ELEMENT_SIZE - 1U)))
+    {
+      if (EE_DeleteCorruptedFlashAddress(line) == EE_OK) return;
 
+      /* ST U5 example: the line may already be programmed to zero. */
+      const uint32_t errors = FLASH_FLAG_PROGERR | FLASH_FLAG_PGAERR | FLASH_FLAG_PGSERR;
+      if (__HAL_FLASH_GET_FLAG(errors))
+      {
+        __HAL_FLASH_CLEAR_FLAG(errors);
+        return;
+      }
+    }
+  }
   /* USER CODE END NonMaskableInt_IRQn 0 */
   /* USER CODE BEGIN NonMaskableInt_IRQn 1 */
    while (1)

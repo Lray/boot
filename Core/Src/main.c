@@ -27,7 +27,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "bootutil/boot_active_slot_flash.h"
+#include <stdbool.h>
+#include <string.h>
+#include "bootutil/src/bootutil_loader.h"
+#include "bootutil/src/boot_jump.h"
+#include "eeprom_emul.h"
 #include "bootutil/boot_public.h"
 #include "bootutil/bootutil.h"
 #include "bootutil/bootutil_log.h"
@@ -45,7 +49,6 @@
 #define BOOT_TRIGGER_PIN GPIO_PIN_13
 #define BOOT_TRIGGER_PORT GPIOC
 #define BOOT_TRIGGER_ACTIVE GPIO_PIN_SET
-#define BOOT_ACTIVE_SLOT_UNKNOWN 0xFFU
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -82,76 +85,48 @@ static boot_mode_t check_boot_mode(void)
   return BOOT_MODE_NORMAL;
 }
 
-static void enter_bootloader_download(uint8_t active_slot)
+static void enter_bootloader_download(void)
 {
-  uint32_t primary = CY_FLASH_BASE + CY_BOOT_BOOTLOADER_SIZE;
-  uint32_t secondary = primary + CY_BOOT_PRIMARY_1_SIZE;
-  const char *active_str = "unknown";
-  const char *target_str = "unknown";
-  uint32_t target_addr = 0;
-  uint8_t target_slot = 0xFF;
   static uint8_t ymodem_buf[PACKET_1K_SIZE + PACKET_OVERHEAD];
+  struct boot_loader_state s;
+  int keep = -1;
 
-  if (active_slot == BOOT_SLOT_PRIMARY)
-  {
-    active_str = "primary";
-    target_str = "secondary";
-    target_addr = secondary;
-    target_slot = BOOT_SLOT_SECONDARY;
-  }
-  else if (active_slot == BOOT_SLOT_SECONDARY)
-  {
-    active_str = "secondary";
-    target_str = "primary";
-    target_addr = primary;
-    target_slot = BOOT_SLOT_PRIMARY;
-  }
-  else if (active_slot == BOOT_ACTIVE_SLOT_UNKNOWN)
-  {
-    active_str = "none";
-    target_str = "primary";
-    target_addr = primary;
-    target_slot = BOOT_SLOT_PRIMARY;
-  }
-
-  BOOT_LOG_INF("Enter bootloader download mode");
-  if (target_addr != 0)
-  {
-    BOOT_LOG_INF("Active slot: %s, download target: %s (0x%08lX)",
-                 active_str, target_str, (unsigned long)target_addr);
-  }
-  else
-  {
-    BOOT_LOG_ERR("Download target: unknown (state invalid)");
-    BOOT_LOG_ERR("Cannot select target slot, abort.");
-    while (1)
-    {
-      IWDG_Feed();
-      HAL_Delay(200);
+  boot_state_init(&s);
+  if (boot_open_all_flash_areas(&s) != 0) return;
+  if (boot_read_image_headers(&s, true, NULL) != 0) goto out;
+  for (int i = 0; i < BOOT_NUM_SLOTS; ++i) {
+    const struct flash_area *fa = BOOT_IMG_AREA(&s, i);
+    const struct image_header *h = boot_img_hdr(&s, i);
+    struct boot_swap_state sw;
+    uint32_t v[2];
+    IWDG_Feed();
+    if (boot_read_swap_state(fa, &sw) != 0) {
+      keep = -1;
+      goto out;
     }
+    if (sw.magic != BOOT_MAGIC_GOOD || sw.image_ok != BOOT_FLAG_SET ||
+        h->ih_hdr_size != CY_IMG_HDR_SIZE || !boot_check_header_valid(&s, i) ||
+        (h->ih_flags & IMAGE_F_NON_BOOTABLE) ||
+        boot_check_image(&s, NULL, i) != FIH_SUCCESS) continue;
+    if (flash_area_read(fa, h->ih_hdr_size, v, sizeof v) != 0) {
+      keep = -1;
+      goto out;
+    }
+    if (!boot_jump_vectors_valid(fa->fa_off + h->ih_hdr_size,
+                                 h->ih_img_size, v[0], v[1])) continue;
+    if (keep < 0 || boot_compare_version(&h->ih_ver, &boot_img_hdr(&s, keep)->ih_ver) > 0)
+      keep = i;
   }
+out:
+  boot_close_all_flash_areas(&s);
+  boot_state_clear(&s);
+  if (keep < 0) return;
 
-  BOOT_LOG_INF("Ready for YMODEM download.");
-
-  {
-    int32_t rc = Ymodem_Receive(ymodem_buf, target_slot);
-    if (rc > 0)
-    {
-      BOOT_LOG_INF("YMODEM receive OK, size=%ld bytes", (long)rc);
-    }
-    else if (rc == 0)
-    {
-      BOOT_LOG_WRN("YMODEM aborted or no file received.");
-    }
-    else
-    {
-      BOOT_LOG_ERR("YMODEM receive failed, rc=%ld", (long)rc);
-    }
-  }
-
-  BOOT_LOG_INF("Download finished. Reset to boot the new image.");
+  uint8_t target = keep == BOOT_SLOT_PRIMARY ? BOOT_SLOT_SECONDARY : BOOT_SLOT_PRIMARY;
+  int32_t rc = Ymodem_Receive(ymodem_buf, target);
+  BOOT_LOG_INF("YMODEM result %ld", (long)rc);
   IWDG_Feed();
-  HAL_Delay(50);
+  HAL_Delay(50U);
   NVIC_SystemReset();
 }
 /* USER CODE END 0 */
@@ -164,6 +139,15 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  enum { FW_UPDATE_VADDR = 1U, FW_FORMAT = 1U };
+  enum { FW_IDLE = 0, FW_DOWNLOADING = 1, FW_DOWNLOADED = 2, FW_UPDATING = 3 };
+  enum { FW_INITIAL = 0, FW_SUCCESS = 1, FW_NO_FLASH = 2, FW_LOST = 4,
+         FW_INTEGRITY = 5, FW_UNSUPPORTED = 6, FW_FAILED = 8 };
+  /* Only bytes 0..3 of the 96-bit EEPROM record carry update information. */
+  enum { FW_OFF_FORMAT, FW_OFF_STATE, FW_OFF_RESULT, FW_OFF_SLOT, FW_OFF_RESERVED };
+  uint64_t data[2] = {0};
+  uint8_t *const record = (uint8_t *)data;
+  struct boot_loader_state state;
   struct boot_rsp rsp;
   int boot_rc;
   /* USER CODE END 1 */
@@ -193,64 +177,87 @@ int main(void)
   MX_RNG_Init();
   MX_PKA_Init();
   /* USER CODE BEGIN 2 */
-  boot_mode_t mode = check_boot_mode();
-
-  if (mode == BOOT_MODE_DOWNLOAD)
+  if (*(volatile const uint16_t *)FLASHSIZE_BASE != CY_FLASH_SIZE / 1024U ||
+      (FLASH->OPTR & FLASH_OPTR_SWAP_BANK) != 0U) {
+    BOOT_LOG_ERR("Unexpected Flash mapping");
+    goto hold;
+  }
+  IWDG_Feed();
   {
-    BOOT_LOG_INF("[Bootloader] GPIO trigger detected, entering download mode...");
-    uint8_t active_slot;
-
-    if (!boot_active_slot_read(&active_slot))
-    {
-      /*
-       * Previous behavior: invalid or empty user area record aborted the
-       * download path.
-       *
-       * BOOT_LOG_ERR("Active slot record invalid, abort download.");
-       * while (1)
-       * {
-       *   IWDG_Feed();
-       *   HAL_Delay(200);
-       * }
-       */
-      BOOT_LOG_WRN("Active slot record invalid, default download target: primary.");
-      active_slot = BOOT_ACTIVE_SLOT_UNKNOWN;
+    EE_Status rc = EE_WRITE_ERROR;
+    if (HAL_FLASH_Unlock() == HAL_OK) {
+      rc = EE_Init(EE_FORCED_ERASE);
+      if (HAL_FLASH_Lock() != HAL_OK) rc = EE_WRITE_ERROR;
     }
+    if (rc == EE_OK)
+      rc = EE_ReadVariable96bits(FW_UPDATE_VADDR, data);
+    memset(&record[FW_OFF_RESERVED], 0, 8U);
 
-    enter_bootloader_download(active_slot);
+    const uint8_t s = record[FW_OFF_STATE], r = record[FW_OFF_RESULT];
+    const bool initial = s == FW_IDLE && r == FW_INITIAL &&
+                         record[FW_OFF_SLOT] == UINT8_MAX;
+    const bool active = s >= FW_DOWNLOADING && s <= FW_UPDATING && r == FW_INITIAL;
+    const bool done = s == FW_IDLE &&
+        (r == FW_SUCCESS || r == FW_NO_FLASH || r == FW_LOST ||
+         r == FW_INTEGRITY || r == FW_UNSUPPORTED || r == FW_FAILED);
+    if (rc != EE_OK || record[FW_OFF_FORMAT] != FW_FORMAT ||
+        !(initial || (record[FW_OFF_SLOT] < 2U && (active || done))))
+      record[FW_OFF_FORMAT] = 0U;
+  }
+  if (record[FW_OFF_FORMAT] != FW_FORMAT) BOOT_LOG_WRN("Firmware Update unavailable");
+  IWDG_Feed();
+  if (check_boot_mode() == BOOT_MODE_DOWNLOAD) {
+    if (record[FW_OFF_FORMAT] == FW_FORMAT && record[FW_OFF_STATE] == FW_IDLE)
+      enter_bootloader_download();
+    BOOT_LOG_ERR("No safe YMODEM destination");
+    goto hold;
+  }
+  boot_state_init(&state);
+  boot_rc = context_boot_go(&state, &rsp);
+  if (boot_rc != 0) {
+    BOOT_LOG_ERR("No valid image, rc=%d", boot_rc);
+    goto done;
   }
 
-  boot_rc = boot_go(&rsp);
+  if (record[FW_OFF_FORMAT] == FW_FORMAT && record[FW_OFF_STATE] != FW_IDLE) {
+    const struct slot_usage_t *usage = &state.slot_usage[BOOT_CURR_IMG(&state)];
+    const uint8_t previous_state = record[FW_OFF_STATE];
+    if (record[FW_OFF_SLOT] != usage->active_slot) {
+      record[FW_OFF_RESULT] = FW_FAILED;
+    } else if (previous_state != FW_DOWNLOADING) {
+      /* MCUboot saved the trailer before marking the selected slot copy_done. */
+      const struct boot_swap_state *sw = &usage->swap_state;
+      const uint32_t addr = rsp.br_image_off + CY_IMG_HDR_SIZE;
+      const volatile uint32_t *vectors = (const volatile uint32_t *)addr;
+      if (rsp.br_hdr->ih_hdr_size != CY_IMG_HDR_SIZE ||
+          !boot_jump_vectors_valid(addr, rsp.br_hdr->ih_img_size, vectors[0], vectors[1]))
+        record[FW_OFF_RESULT] = FW_UNSUPPORTED;
+      else if (previous_state == FW_DOWNLOADED && sw->copy_done == BOOT_FLAG_UNSET &&
+               sw->image_ok == BOOT_FLAG_UNSET)
+        record[FW_OFF_STATE] = FW_UPDATING;
+      else if (previous_state == FW_UPDATING && sw->copy_done == BOOT_FLAG_SET &&
+               sw->image_ok == BOOT_FLAG_SET)
+        record[FW_OFF_RESULT] = FW_SUCCESS;
+    }
 
-  if (boot_rc != 0)
-  {
-    BOOT_LOG_ERR("No valid image, stay in bootloader. rc=%d", boot_rc);
-    while (1)
-    {
-      IWDG_Feed();
-      HAL_Delay(200);
+    if (record[FW_OFF_RESULT] != FW_INITIAL) record[FW_OFF_STATE] = FW_IDLE;
+    if (record[FW_OFF_STATE] != previous_state) {
+      EE_Status written = EE_WRITE_ERROR;
+      if (HAL_FLASH_Unlock() == HAL_OK) {
+        written = EE_WriteVariable96bits(FW_UPDATE_VADDR, data);
+        if (written == EE_CLEANUP_REQUIRED) written = EE_CleanUp();
+        if (HAL_FLASH_Lock() != HAL_OK) written = EE_WRITE_ERROR;
+      }
+      if (written != EE_OK)
+        record[FW_OFF_FORMAT] = 0U;
     }
   }
 
-  {
-    const uint32_t secondary = CY_FLASH_BASE + CY_BOOT_BOOTLOADER_SIZE +
-                               CY_BOOT_PRIMARY_1_SIZE;
-    uint8_t active_slot = BOOT_SLOT_PRIMARY;
-    boot_active_slot_write_result_t write_result;
-
-    if (rsp.br_image_off == secondary)
-    {
-      active_slot = BOOT_SLOT_SECONDARY;
-    }
-
-    write_result = boot_active_slot_write(active_slot);
-    if (write_result != BOOT_ACTIVE_SLOT_WRITE_OK)
-    {
-      BOOT_LOG_ERR("Active slot record write failed. rc=%u", (unsigned int)write_result);
-    }
-  }
-
-  do_boot(&rsp);
+  if (rsp.br_hdr->ih_hdr_size == CY_IMG_HDR_SIZE) do_boot(&rsp);
+  else BOOT_LOG_ERR("Unexpected APP header size: 0x%x", rsp.br_hdr->ih_hdr_size);
+done:
+  boot_state_clear(&state);
+hold:
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -260,6 +267,8 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    IWDG_Feed();
+    HAL_Delay(200U);
   }
   /* USER CODE END 3 */
 }

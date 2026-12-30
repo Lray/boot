@@ -9,59 +9,11 @@
 #include "bootutil_priv.h"
 #include "bootutil/bootutil_log.h"
 #include "mcuboot_config.h"
-#ifdef MCUBOOT_HW_ROLLBACK_PROT
-#include "bootutil/security_cnt.h"
-#endif
 #include "boot_jump.h"
 #include "sysflash.h"
 // #include "boot_public.h"
 
 static struct boot_loader_state boot_data;
-
-static int
-boot_update_hw_rollback_protection(struct boot_loader_state *state)
-{
-#ifdef MCUBOOT_HW_ROLLBACK_PROT
-    int rc;
-
-    /* Update the stored security counter with the newer (active) image's
-     * security counter value.
-     */
-#if defined(MCUBOOT_DIRECT_XIP) && defined(MCUBOOT_DIRECT_XIP_REVERT)
-    /* When the 'revert' mechanism is enabled in direct-xip mode, the
-     * security counter can be increased only after reboot, if the image
-     * has been confirmed at runtime (the image_ok flag has been set).
-     * This way a 'revert' can be performed when it's necessary.
-     */
-    if (state->slot_usage[BOOT_CURR_IMG(state)].swap_state.image_ok == BOOT_FLAG_SET) {
-#endif
-        rc = boot_update_security_counter(state,
-                                          state->slot_usage[BOOT_CURR_IMG(state)].active_slot,
-                                          state->slot_usage[BOOT_CURR_IMG(state)].active_slot);
-        if (rc != 0) {
-            BOOT_LOG_ERR("Security counter update failed after image %d validation: %d",
-                         BOOT_CURR_IMG(state), rc);
-            return rc;
-        }
-
-#ifdef MCUBOOT_HW_ROLLBACK_PROT_LOCK
-        rc = boot_nv_security_counter_lock(BOOT_CURR_IMG(state));
-        if (rc != 0) {
-            BOOT_LOG_ERR("Security counter lock failed after image %d validation: %d",
-                         BOOT_CURR_IMG(state), rc);
-            return rc;
-        }
-#endif /* MCUBOOT_HW_ROLLBACK_PROT_LOCK */
-#if defined(MCUBOOT_DIRECT_XIP) && defined(MCUBOOT_DIRECT_XIP_REVERT)
-    }
-#endif
-
-    return 0;
-#else
-    (void)state;
-    return 0;
-#endif
-}
 
 /*
  * Check that there is a valid image in a slot
@@ -359,14 +311,6 @@ int boot_load_and_validate_images(struct boot_loader_state *state)
         {
             /* Image is invalid. */
 
-            state->slot_usage[BOOT_CURR_IMG(state)].slot_available[active_slot] = false;
-            state->slot_usage[BOOT_CURR_IMG(state)].active_slot = BOOT_SLOT_NONE;
-            continue;
-        }
-
-        rc = boot_update_hw_rollback_protection(state);
-        if (rc != 0)
-        {
             state->slot_usage[BOOT_CURR_IMG(state)].slot_available[active_slot] = false;
             state->slot_usage[BOOT_CURR_IMG(state)].active_slot = BOOT_SLOT_NONE;
             continue;

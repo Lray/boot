@@ -37,6 +37,16 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
+set(st "${CMAKE_CURRENT_SOURCE_DIR}/Middlewares/ST/EEPROM_Emul")
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+    "${st}/Core/eeprom_emul.c" "${st}/Porting/STM32U5/flash_interface.c")
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
+    "${st}/Core" "${st}/Porting/STM32U5")
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE FLASH_LINES_128B)
+# Keep Debug inside the 64 KiB boot partition without optimizing application code.
+set_source_files_properties("${st}/Core/eeprom_emul.c" PROPERTIES
+    COMPILE_OPTIONS "$<$<CONFIG:Debug>:-Og>")
+
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
@@ -50,10 +60,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
     # MCUboot bootutil
     Boot/bootutil/src/boot_area.c
-    Boot/bootutil/src/boot_active_slot_flash.c
     Boot/bootutil/src/bootuitl_loader.c
-    Boot/bootutil/src/bootutil_img_security_cnt.c
-    Boot/bootutil/src/security_cnt.c
     Boot/bootutil/src/bootutil_img_hash.c
     Boot/bootutil/src/bootutil_sha_stm32u5_hash.c
     Boot/bootutil/src/bootutil_ecdsa_asn1.c
@@ -85,11 +92,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     Boot/sysflash
     Boot/ext/tinycrypt/lib/include
     Ymodem
-)
-
-# Add project symbols (macros)
-target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
 )
 
 # Remove wrong libob.a library dependency when using cpp files

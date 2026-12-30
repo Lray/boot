@@ -3,7 +3,6 @@
 #include <string.h>
 
 #include "bootutil/boot_public.h"
-#include "bootutil/boot_active_slot_flash.h"
 #include "bootutil_misc.h"
 #include "bootutil_priv.h"
 #include "bootutil/bootutil_log.h"
